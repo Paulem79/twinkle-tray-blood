@@ -1,0 +1,43 @@
+/// The laptop's built-in panel does not speak DDC/CI: it is driven through the display
+/// class device instead. Levels are percentages, kept separately for mains and battery.
+namespace twinkle
+
+/// Stands in for a DDC/CI handle on the built-in panel.
+pub const PANEL: u64 = 0xFFFFFFFFFFFFFFFF
+
+const QUERY_BRIGHTNESS: u32 = 0x230498
+const SET_BRIGHTNESS: u32 = 0x23049C
+
+fn open_panel() -> u64 needs { Win } {
+    Win.create_file(c"\\\\.\\LCD".as_ptr(), 0xC0000000u32, 3u32, 0u64, 3u32, 0u32, 0u64)
+}
+
+/// 1 on mains, 2 on battery: the policy bits of DISPLAY_BRIGHTNESS.
+fn power_source() -> u8 needs { Win } {
+    let status = Vec.filled(12, 0u8)
+    let _ = Win.power_status(mut status.items.slice_mut(0, 12))
+    if status[0] == 0u8 { 2u8 } else { 1u8 }
+}
+
+/// The current level, or `None` when the panel cannot be controlled.
+pub fn panel_read() -> Option<u32> needs { Win } {
+    let device = open_panel()
+    if device == PANEL { return .None }
+    let levels = Vec.filled(3, 0u8)
+    let returned = 0u32
+    let ok = Win.control(device, QUERY_BRIGHTNESS, [], 0u32, mut levels.items.slice_mut(0, 3), 3u32, mut returned, 0u64)
+    let _ = Win.close_handle(device)
+    if ok == 0i32 || returned < 3u32 { return .None }
+    .Some(levels[if power_source() == 1u8 { 1u64 } else { 2u64 }].to_u32())
+}
+
+pub fn panel_write(percent: u32) needs { Win } {
+    let device = open_panel()
+    if device == PANEL { return }
+    let level = std.num.min(percent, 100u32).to_u8()
+    let request: Vec<u8> = [power_source(), level, level]
+    let unused = Vec.filled(1, 0u8)
+    let returned = 0u32
+    let _ = Win.control(device, SET_BRIGHTNESS, request.view_of(), 3u32, mut unused.items.slice_mut(0, 0), 0u32, mut returned, 0u64)
+    let _ = Win.close_handle(device)
+}

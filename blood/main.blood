@@ -1,0 +1,405 @@
+/// Tray icon, flyout and message loop. The window procedure keeps no state: it forwards the
+/// messages Windows *sends* into the queue, so everything is handled here, by one owner.
+namespace twinkle
+
+pub const WM_TRAY: u32 = 0x8001
+pub const WM_DEACTIVATED: u32 = 0x8002
+pub const WM_DISPLAYS: u32 = 0x8003
+pub const WM_RESUMED: u32 = 0x8004
+pub const WM_OPEN: u32 = 0x8008
+pub const WM_SHELL: u32 = 0x8009
+/// The queued copy of `WM_TRAY`. It must differ: while the menu is open, its modal loop hands
+/// posted messages back to `wndproc`, which would repost an identical one for ever.
+pub const WM_TRAY_QUEUED: u32 = 0x800A
+
+const TIMER_RESCAN: u64 = 1
+const TIMER_RESTORE: u64 = 2
+const WHEEL_STEP: i32 = 2
+
+const HKCU: u64 = 0xFFFFFFFF80000001
+
+@c_fn("tt_wndproc")
+fn wndproc(h: u64, msg: u32, wp: u64, lp: i64) -> i64 {
+    provide { Win } {
+        // WM_ACTIVATE (inactive), WM_DISPLAYCHANGE, WM_POWERBROADCAST (resume), TaskbarCreated.
+        if msg == WM_TRAY {
+            let _ = Win.post(h, WM_TRAY_QUEUED, wp, lp)
+        } else if msg == 0x0006u32 && (wp & 0xFFFFu64) == 0u64 {
+            let _ = Win.post(h, WM_DEACTIVATED, 0u64, 0i64)
+        } else if msg == 0x007Eu32 {
+            let _ = Win.post(h, WM_DISPLAYS, 0u64, 0i64)
+        } else if msg == 0x0218u32 && wp == 0x12u64 {
+            let _ = Win.post(h, WM_RESUMED, 0u64, 0i64)
+        } else if msg >= 0xC000u32 {
+            let _ = Win.post(h, WM_SHELL, msg.to_u64(), 0i64)
+        } else if msg == 0x0010u32 {
+            // WM_CLOSE hides the flyout; quitting goes through the menu.
+            let _ = Win.show(h, 0i32)
+            return 0i64
+        }
+        Win.def_proc(h, msg, wp, lp)
+    }
+}
+
+struct App {
+    window: u64
+    worker: u32
+    icon: u64
+    dpi: u32
+    monitors: Vec<Monitor>
+    drag: Option<Row>
+    hovering: bool
+    wheel: i32
+    hidden_at: u32
+}
+
+fn low_word(value: i64) -> i32 {
+    let v = (value.to_u64() & 0xFFFFu64).to_i64().to_i32()
+    if v >= 32768i32 { v - 65536i32 } else { v }
+}
+
+fn high_word(value: i64) -> i32 { low_word((value.to_u64() >> 16).to_i64()) }
+
+fn icon_data(app: App) -> NotifyIcon {
+    let tip = [0u8; 128]
+    let label = std.bytes.of_str("Twinkle Tray (Blood)")
+    for i in 0..label.len() { tip[i] = label[i] }
+    NotifyIcon {
+        size: std.mem.size_of<NotifyIcon>().to_u32(), hwnd: app.window, id: 1u32, flags: 7u32, callback: WM_TRAY,
+        icon: app.icon, tip: tip, state: 0u32, state_mask: 0u32, info: [0u8; 256], version: 0u32,
+        info_title: [0u8; 64], info_flags: 0u32, guid: [0u8; 16], balloon_icon: 0u64,
+    }
+}
+
+fn redraw(app: App) needs { Win } {
+    if Win.visible(app.window) != 0i32 { let _ = Win.invalidate(app.window, 0u64, 0i32) }
+}
+
+/// Sizes the flyout to its content and puts it in the bottom-right corner of the work area.
+fn place(app: App) needs { Win } {
+    let rows: Vec<Row> = []
+    let height = scaled(layout(app.monitors, mut rows), app.dpi)
+    let width = scaled(WIDTH, app.dpi)
+    let area = Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }
+    let _ = Win.parameters(0x30u32, 0u32, mut area, 0u32)
+    let margin = scaled(12i32, app.dpi)
+    let _ = Win.set_pos(app.window, -1i64, area.right - width - margin, area.bottom - height - margin, width, height, 0x10u32)
+}
+
+fn ask_values(app: App) needs { Win } {
+    for m in 0..app.monitors.len() {
+        for f in 0..FEATURES {
+            let _ = Win.post_thread(app.worker, DDC_READ, app.monitors[m].handle, vcp_code(f).to_i64())
+        }
+    }
+}
+
+/// Re-opens the monitors, keeping what the user chose on those still present.
+fn rescan(mut app: App) needs { Win, Callbacks } {
+    let fresh: Vec<Monitor> = []
+    let _ = Win.enum_monitors(0u64, 0u64, Callbacks.enum_monitor(), app.window)
+    let m = Msg { hwnd: 0u64, id: 0u32, wp: 0u64, lp: 0i64, time: 0u32, x: 0i32, y: 0i32, extra: 0u32 }
+    while Win.peek(mut m, app.window, WM_MONITOR, WM_MONITOR, 1u32) != 0i32 {
+        open_monitors(m.wp, mut fresh)
+    }
+    for i in 0..fresh.len() {
+        for old in 0..app.monitors.len() {
+            if i == old && app.monitors[old].name == fresh[i].name {
+                fresh[i].percent = app.monitors[old].percent
+                fresh[i].max = app.monitors[old].max
+                fresh[i].chosen = app.monitors[old].chosen
+            }
+        }
+    }
+    for old in 0..app.monitors.len() {
+        let _ = Win.post_thread(app.worker, DDC_CLOSE, app.monitors[old].handle, 0i64)
+    }
+    app.drag = .None
+    app.monitors = fresh
+    ask_values(app)
+    if Win.visible(app.window) != 0i32 { place(app) }
+    redraw(app)
+}
+
+fn send(app: App, monitor: u64, feature: u64) needs { Win } {
+    let value = to_raw(app.monitors[monitor].percent[feature], app.monitors[monitor].max[feature])
+    let packed = (vcp_code(feature) << 32) | value.to_u64()
+    let _ = Win.post_thread(app.worker, DDC_SET, app.monitors[monitor].handle, packed.to_i64())
+}
+
+fn set_percent(mut app: App, row: Row, percent: u32) needs { Win } {
+    if row.monitor >= app.monitors.len() || app.monitors[row.monitor].percent[row.feature] == percent { return }
+    app.monitors[row.monitor].percent[row.feature] = percent
+    app.monitors[row.monitor].chosen[row.feature] = true
+    send(app, row.monitor, row.feature)
+    redraw(app)
+}
+
+fn nudge(mut app: App, row: Row, delta: i32) needs { Win } {
+    if row.monitor >= app.monitors.len() { return }
+    let now = app.monitors[row.monitor].percent[row.feature].to_i32()
+    set_percent(mut app, row, std.num.clamp(now + delta, 0i32, 100i32).to_u32())
+}
+
+/// Whole wheel notches; high-resolution wheels report fractions of one (120).
+fn notches(mut app: App, delta: i32) -> i32 {
+    app.wheel += delta
+    let steps = app.wheel / 120i32
+    app.wheel -= steps * 120i32
+    steps
+}
+
+fn row_at(app: App, y: i32) -> Option<Row> {
+    let rows: Vec<Row> = []
+    let _ = layout(app.monitors, mut rows)
+    for row in rows {
+        if y >= row.center - ROW / 2i32 && y < row.center + ROW / 2i32 { return .Some(row) }
+    }
+    .None
+}
+
+/// Raw mouse input is only subscribed while the pointer is over the tray icon, so the
+/// process is never woken by mouse movement elsewhere.
+fn listen_wheel(mut app: App, on: bool) needs { Win } {
+    if app.hovering == on { return }
+    app.hovering = on
+    // RIDEV_INPUTSINK to start, RIDEV_REMOVE to stop.
+    let device = RawDevice {
+        usage_page: 1u16, usage: 2u16, flags: if on { 0x100u32 } else { 1u32 },
+        target: if on { app.window } else { 0u64 },
+    }
+    let _ = Win.register_raw(device, 1u32, 16u32)
+}
+
+fn over_icon(app: App) -> bool needs { Win } {
+    let area = Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }
+    let id = IconId { size: std.mem.size_of<IconId>().to_u32(), hwnd: app.window, id: 1u32, guid: [0u8; 16] }
+    if Win.icon_rect(id, mut area) != 0i32 { return false }
+    let p = Point { x: 0i32, y: 0i32 }
+    let _ = Win.cursor(mut p)
+    p.x >= area.left && p.x < area.right && p.y >= area.top && p.y < area.bottom
+}
+
+fn raw_input(mut app: App, handle: i64) needs { Win } {
+    if !over_icon(app) {
+        listen_wheel(mut app, false)
+        return
+    }
+    let data = Vec.filled(48, 0u8)
+    let size = 48u32
+    let read = Win.raw_data(handle, 0x10000003u32, mut data.items.slice_mut(0, 48), mut size, 24u32)
+    // RAWMOUSE.usButtonFlags holds RI_MOUSE_WHEEL (0x400); the delta follows it.
+    if read == 0xFFFFFFFFu32 || (data[29] & 0x04u8) == 0u8 { return }
+    let delta = low_word((data[30].to_u64() | (data[31].to_u64() << 8)).to_i64())
+    let steps = notches(mut app, delta)
+    if steps == 0i32 { return }
+    for m in 0..app.monitors.len() {
+        if app.monitors[m].max[0] != 0u32 {
+            nudge(mut app, Row { monitor: m, feature: 0, center: 0i32 }, steps * WHEEL_STEP)
+        }
+    }
+}
+
+fn autostart_enabled() -> bool needs { Win } {
+    Win.reg_get(HKCU, c"Software\\Microsoft\\Windows\\CurrentVersion\\Run".as_ptr(), c"TwinkleTrayBlood".as_ptr(), 2u32, 0u64, 0u64, 0u64) == 0i32
+}
+
+fn exe_path() -> Vec<u8> needs { Win } {
+    let path = Vec.filled(1024, 0u8)
+    let len = Win.module_path(0u64, mut path.items.slice_mut(0, 1024), 1024u32)
+    path.slice(0, len.to_u64())
+}
+
+fn set_autostart(on: bool) needs { Win } {
+    let key = c"Software\\Microsoft\\Windows\\CurrentVersion\\Run".as_ptr()
+    let name = c"TwinkleTrayBlood".as_ptr()
+    if !on {
+        let _ = Win.reg_delete(HKCU, key, name)
+        return
+    }
+    let command: Vec<u8> = [34u8]
+    for byte in exe_path() { command.push(byte) }
+    command.push(34u8)
+    command.push(0u8)
+    let _ = Win.reg_set(HKCU, key, name, 1u32, command.view_of(), command.len().to_u32())
+}
+
+fn menu(mut app: App) needs { Win, Callbacks } {
+    listen_wheel(mut app, false)
+    let handle = Win.create_menu()
+    let enabled = autostart_enabled()
+    let _ = Win.append_menu(handle, 0u32, 1u64, std.sys.utf8_to_utf16_nul("Actualiser les écrans").view_of())
+    let _ = Win.append_menu(handle, if enabled { 8u32 } else { 0u32 }, 2u64, std.sys.utf8_to_utf16_nul("Lancer au démarrage de Windows").view_of())
+    let _ = Win.append_menu(handle, 0x800u32, 0u64, std.sys.utf8_to_utf16_nul("").view_of())
+    let _ = Win.append_menu(handle, 0u32, 3u64, std.sys.utf8_to_utf16_nul("Quitter").view_of())
+    let p = Point { x: 0i32, y: 0i32 }
+    let _ = Win.cursor(mut p)
+    let _ = Win.foreground(app.window)
+    // TPM_RETURNCMD | TPM_RIGHTBUTTON
+    let choice = Win.track_menu(handle, 0x102u32, p.x, p.y, 0i32, app.window, 0u64)
+    // WM_NULL: lets the next right-click open a fresh menu (documented TrackPopupMenu quirk).
+    let _ = Win.post(app.window, 0u32, 0u64, 0i64)
+    let _ = Win.destroy_menu(handle)
+    if choice == 1i32 { rescan(mut app) }
+    if choice == 2i32 { set_autostart(!enabled) }
+    if choice == 3i32 { Win.quit(0i32) }
+}
+
+fn open(mut app: App) needs { Win } {
+    place(app)
+    let _ = Win.show(app.window, 5i32)
+    let _ = Win.foreground(app.window)
+    let _ = Win.invalidate(app.window, 0u64, 0i32)
+    // The monitor's own buttons may have changed the values since the last look.
+    ask_values(app)
+}
+
+fn tray(mut app: App, event: u32, time: u32) needs { Win, Callbacks } {
+    if event == 0x200u32 {
+        listen_wheel(mut app, true)
+    } else if event == 0x202u32 {
+        // Clicking the icon first deactivates the open flyout; do not reopen it then.
+        if Win.visible(app.window) != 0i32 {
+            let _ = Win.show(app.window, 0i32)
+        } else if time - app.hidden_at > 250u32 {
+            open(mut app)
+        }
+    } else if event == 0x205u32 {
+        menu(mut app)
+    }
+}
+
+fn value_received(mut app: App, handle: u64, packed: u64) needs { Win } {
+    let code = packed >> 32
+    let max = ((packed >> 16) & 0xFFFFu64).to_u32()
+    let current = (packed & 0xFFFFu64).to_u32()
+    for m in 0..app.monitors.len() {
+        if app.monitors[m].handle != handle { continue }
+        for f in 0..FEATURES {
+            if vcp_code(f) != code || app.drag.is_some() { continue }
+            let first = app.monitors[m].max[f] == 0u32
+            app.monitors[m].max[f] = max
+            app.monitors[m].percent[f] = to_percent(current, max)
+            if first && Win.visible(app.window) != 0i32 { place(app) }
+        }
+    }
+    redraw(app)
+}
+
+fn handle(mut app: App, m: Msg) needs { Win, Callbacks } {
+    let x = low_word(m.lp) * 96i32 / app.dpi.to_i32()
+    let y = high_word(m.lp) * 96i32 / app.dpi.to_i32()
+    if m.id == 0x000Fu32 {
+        paint(app.window, app.monitors, app.dpi)
+    } else if m.id == 0x0201u32 {
+        app.drag = row_at(app, y)
+        if app.drag is .Some(row) {
+            let _ = Win.capture(app.window)
+            set_percent(mut app, row, percent_at(x))
+        }
+    } else if m.id == 0x0200u32 {
+        if app.drag is .Some(row) { set_percent(mut app, row, percent_at(x)) }
+    } else if m.id == 0x0202u32 {
+        app.drag = .None
+        let _ = Win.release_capture()
+    } else if m.id == 0x020Au32 {
+        // WM_MOUSEWHEEL carries screen coordinates.
+        let p = Point { x: low_word(m.lp), y: high_word(m.lp) }
+        let _ = Win.to_client(app.window, mut p)
+        if row_at(app, p.y * 96i32 / app.dpi.to_i32()) is .Some(row) {
+            let steps = notches(mut app, high_word(m.wp.to_i64()))
+            nudge(mut app, row, steps * WHEEL_STEP)
+        }
+    } else if m.id == 0x0100u32 && m.wp == 0x1Bu64 {
+        let _ = Win.show(app.window, 0i32)
+    } else if m.id == 0x00FFu32 {
+        raw_input(mut app, m.lp)
+        let _ = Win.dispatch(m)
+    } else if m.id == WM_TRAY_QUEUED {
+        tray(mut app, (m.lp.to_u64() & 0xFFFFu64).to_u32(), m.time)
+    } else if m.id == WM_DEACTIVATED {
+        if Win.visible(app.window) != 0i32 {
+            app.drag = .None
+            app.hidden_at = m.time
+            let _ = Win.show(app.window, 0i32)
+        }
+    } else if m.id == WM_OPEN {
+        open(mut app)
+    } else if m.id == WM_VALUE {
+        value_received(mut app, m.wp, m.lp.to_u64())
+    } else if m.id == WM_READY {
+        rescan(mut app)
+    } else if m.id == WM_DISPLAYS {
+        let _ = Win.set_timer(app.window, TIMER_RESCAN, 1500u32, 0u64)
+    } else if m.id == WM_RESUMED {
+        let _ = Win.set_timer(app.window, TIMER_RESTORE, 4000u32, 0u64)
+    } else if m.id == 0x0113u32 && m.hwnd == app.window && (m.wp == TIMER_RESCAN || m.wp == TIMER_RESTORE) {
+        let _ = Win.kill_timer(app.window, m.wp)
+        rescan(mut app)
+        if m.wp == TIMER_RESTORE {
+            for i in 0..app.monitors.len() {
+                for f in 0..FEATURES {
+                    if app.monitors[i].chosen[f] { send(app, i, f) }
+                }
+            }
+        }
+    } else if m.id == WM_SHELL {
+        // Explorer restarted: the icon has to be added again.
+        if m.wp == Win.register_message(c"TaskbarCreated".as_ptr()).to_u64() {
+            let _ = Win.notify(0u32, icon_data(app))
+        }
+    } else {
+        let _ = Win.dispatch(m)
+    }
+}
+
+/// `app.ico` sits next to the executable.
+fn load_icon() -> u64 needs { Win } {
+    let path = exe_path()
+    let cut = path.len()
+    while cut > 0 && path[cut - 1] != 92u8 { cut -= 1 }
+    let file = path.slice(0, cut)
+    for byte in std.bytes.of_str("app.ico") { file.push(byte) }
+    file.push(0u8)
+    // IMAGE_ICON, LR_LOADFROMFILE; 32 px stays sharp up to 200 % scaling.
+    Win.load_image(0u64, file.view_of(), 1u32, 32i32, 32i32, 0x10u32)
+}
+
+pub fn main() {
+    provide { Win, Callbacks } {
+        let class = c"TwinkleTrayBlood"
+        let running = Win.find_window(class.as_ptr(), 0u64)
+        if running != 0u64 {
+            let _ = Win.post(running, WM_OPEN, 0u64, 0i64)
+            return
+        }
+        let token = 0u64
+        let _ = Win.gdip_startup(mut token, GdiplusInput { version: 1u32, callback: 0u64, no_thread: 0i32, no_codecs: 0i32 }, 0u64)
+        let _ = Win.register_class(WndClass {
+            size: 80u32, style: 0u32, proc: Callbacks.wndproc(), cls_extra: 0i32, wnd_extra: 0i32,
+            instance: 0u64, icon: 0u64, cursor: 0u64, background: 0u64, menu: 0u64,
+            class_name: class.as_ptr(), icon_small: 0u64,
+        })
+        // WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP
+        let window = Win.create_window(0x88u32, class.as_ptr(), class.as_ptr(), 0x80000000u32, 0i32, 0i32, 0i32, 0i32, 0u64, 0u64, 0u64, 0u64)
+        // DWMWA_WINDOW_CORNER_PREFERENCE = round.
+        let corners = 2u32
+        let _ = Win.window_attribute(window, 33u32, mut corners, 4u32)
+
+        let app = App {
+            window: window, worker: 0u32, icon: load_icon(), dpi: Win.dpi(window), monitors: [],
+            drag: .None, hovering: false, wheel: 0i32, hidden_at: 0u32,
+        }
+        let thread_id = 0u32
+        let _ = Win.thread(0u64, 0u64, Callbacks.worker(), window, 0u32, mut thread_id)
+        app.worker = thread_id
+        let _ = Win.notify(0u32, icon_data(app))
+
+        let m = Msg { hwnd: 0u64, id: 0u32, wp: 0u64, lp: 0i64, time: 0u32, x: 0i32, y: 0i32, extra: 0u32 }
+        while Win.get_message(mut m, 0u64, 0u32, 0u32) > 0i32 {
+            handle(mut app, m)
+        }
+        let _ = Win.notify(2u32, icon_data(app))
+        let _ = Win.destroy_window(window)
+    }
+}

@@ -1,0 +1,29 @@
+Package {
+    name: "twinkle"
+    version: "0.1.0"
+    entry: "twinkle.main"
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "tt_wndproc", "tt_worker", "tt_enum_monitor",
+            "RegisterClassExA", "CreateWindowExA", "DefWindowProcA", "FindWindowA", "DestroyWindow", "ShowWindow", "SetWindowPos",
+            "SetForegroundWindow", "IsWindowVisible", "InvalidateRect", "GetMessageA", "PeekMessageA", "DispatchMessageA",
+            "PostMessageA", "PostThreadMessageA", "PostQuitMessage", "RegisterWindowMessageA", "SetTimer", "KillTimer",
+            "SetCapture", "ReleaseCapture", "GetCursorPos", "ScreenToClient", "SystemParametersInfoA", "GetDpiForWindow",
+            "LoadImageA", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu",
+            "RegisterRawInputDevices", "GetRawInputData", "EnumDisplayMonitors", "GetMonitorInfoW",
+            "GetDisplayConfigBufferSizes", "QueryDisplayConfig", "DisplayConfigGetDeviceInfo",
+            "BeginPaint", "EndPaint", "FillRect", "DrawTextW", "CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject",
+            "DeleteObject", "DeleteDC", "BitBlt", "CreateSolidBrush", "SetBkMode", "SetTextColor", "CreateFontA",
+            "GdiplusStartup", "GdipCreateFromHDC", "GdipSetSmoothingMode", "GdipCreateSolidFill", "GdipFillEllipseI",
+            "GdipFillRectangleI", "GdipDeleteBrush", "GdipDeleteGraphics",
+            "Shell_NotifyIconA", "Shell_NotifyIconGetRect", "DwmSetWindowAttribute",
+            "GetPhysicalMonitorsFromHMONITOR", "GetVCPFeatureAndVCPFeatureReply", "SetVCPFeature", "DestroyPhysicalMonitor",
+            "CreateFileA", "DeviceIoControl", "CloseHandle", "GetSystemPowerStatus",
+            "CreateThread", "GetModuleFileNameA", "RegSetKeyValueA", "RegGetValueA", "RegDeleteKeyValueA",
+        ]
+        windows: Link {
+            libs: ["user32", "gdi32", "gdiplus", "shell32", "dwmapi", "dxva2", "advapi32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

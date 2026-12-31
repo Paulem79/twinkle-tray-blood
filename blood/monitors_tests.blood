@@ -1,0 +1,13 @@
+namespace twinkle
+
+test "percent and raw values round trip on a 0..100 monitor" {
+    assert to_percent(69u32, 100u32) == 69u32
+    assert to_raw(69u32, 100u32) == 69u32
+}
+
+test "monitors with another maximum are scaled and clamped" {
+    assert to_percent(128u32, 255u32) == 50u32
+    assert to_raw(100u32, 255u32) == 255u32
+    assert to_raw(250u32, 80u32) == 80u32
+    assert to_percent(5u32, 0u32) == 0u32
+}

@@ -1,0 +1,73 @@
+/// DDC/CI thread. A monitor transaction takes tens of milliseconds, so the UI never does one.
+namespace twinkle
+
+pub const WM_READY: u32 = 0x8005
+pub const WM_VALUE: u32 = 0x8006
+pub const DDC_SET: u32 = 0x8014
+pub const DDC_READ: u32 = 0x8015
+pub const DDC_CLOSE: u32 = 0x8016
+
+@derive(Copy)
+struct Write { handle: u64
+    code: u64
+    value: u32 }
+
+/// Keep only the newest value for each (monitor, feature): a drag produces far more
+/// positions than the monitor can accept.
+fn coalesce(mut pending: Vec<Write>, move next: Write) {
+    for i in 0..pending.len() {
+        if pending[i].handle == next.handle && pending[i].code == next.code {
+            pending[i] = next
+            return
+        }
+    }
+    pending.push(next)
+}
+
+fn write_of(m: Msg) -> Write {
+    let packed = m.lp.to_u64()
+    Write { handle: m.wp, code: packed >> 32, value: (packed & 0xFFFFu64).to_u32() }
+}
+
+@c_fn("tt_worker")
+fn worker(window: u64) -> u32 {
+    provide { Win } {
+        let m = Msg { hwnd: 0u64, id: 0u32, wp: 0u64, lp: 0i64, time: 0u32, x: 0i32, y: 0i32, extra: 0u32 }
+        // Creates this thread's queue before the UI is told it may post to it.
+        let _ = Win.peek(mut m, 0u64, 0u32, 0u32, 0u32)
+        let _ = Win.post(window, WM_READY, 0u64, 0i64)
+        while Win.get_message(mut m, 0u64, 0u32, 0u32) > 0i32 {
+            if m.id == DDC_SET {
+                let pending: Vec<Write> = []
+                coalesce(mut pending, write_of(m))
+                while Win.peek(mut m, 0u64, DDC_SET, DDC_SET, 1u32) != 0i32 {
+                    coalesce(mut pending, write_of(m))
+                }
+                for w in pending {
+                    if w.handle == PANEL {
+                        panel_write(w.value)
+                    } else {
+                        let _ = Win.vcp_set(w.handle, w.code.to_u8(), w.value)
+                    }
+                }
+            } else if m.id == DDC_READ {
+                let code = m.lp.to_u64()
+                let kind = 0u32
+                let current = 0u32
+                let max = 0u32
+                if m.wp == PANEL {
+                    if code == 0x10u64 && panel_read() is .Some(level) {
+                        let packed = (code << 32) | (100u64 << 16) | level.to_u64()
+                        let _ = Win.post(window, WM_VALUE, PANEL, packed.to_i64())
+                    }
+                } else if Win.vcp_get(m.wp, code.to_u8(), mut kind, mut current, mut max) != 0i32 && max > 0u32 {
+                    let packed = (code << 32) | (max.to_u64() << 16) | current.to_u64()
+                    let _ = Win.post(window, WM_VALUE, m.wp, packed.to_i64())
+                }
+            } else if m.id == DDC_CLOSE {
+                if m.wp != PANEL { let _ = Win.close_physical(m.wp) }
+            }
+        }
+        0u32
+    }
+}

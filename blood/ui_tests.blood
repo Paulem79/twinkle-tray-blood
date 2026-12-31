@@ -1,0 +1,9 @@
+namespace twinkle
+
+test "slider positions map to 0..100 and clamp outside the track" {
+    assert percent_at(TRACK_LEFT) == 0u32
+    assert percent_at(TRACK_RIGHT) == 100u32
+    assert percent_at((TRACK_LEFT + TRACK_RIGHT) / 2i32) == 50u32
+    assert percent_at(0i32) == 0u32
+    assert percent_at(WIDTH) == 100u32
+}

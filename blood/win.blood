@@ -1,0 +1,197 @@
+/// Win32 declarations used by the app.
+namespace twinkle
+
+@repr(C) @derive(Copy)
+pub struct Rect { pub left: i32
+    pub top: i32
+    pub right: i32
+    pub bottom: i32 }
+
+@repr(C) @derive(Copy)
+pub struct Point { pub x: i32
+    pub y: i32 }
+
+@repr(C) @derive(Copy)
+pub struct Msg {
+    pub hwnd: u64
+    pub id: u32
+    pub wp: u64
+    pub lp: i64
+    pub time: u32
+    pub x: i32
+    pub y: i32
+    pub extra: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct WndClass {
+    pub size: u32
+    pub style: u32
+    pub proc: std.ffi.CFn<u64>
+    pub cls_extra: i32
+    pub wnd_extra: i32
+    pub instance: u64
+    pub icon: u64
+    pub cursor: u64
+    pub background: u64
+    pub menu: u64
+    pub class_name: u64
+    pub icon_small: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct NotifyIcon {
+    pub size: u32
+    pub hwnd: u64
+    pub id: u32
+    pub flags: u32
+    pub callback: u32
+    pub icon: u64
+    pub tip: [u8; 128]
+    pub state: u32
+    pub state_mask: u32
+    pub info: [u8; 256]
+    pub version: u32
+    pub info_title: [u8; 64]
+    pub info_flags: u32
+    pub guid: [u8; 16]
+    pub balloon_icon: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct IconId {
+    pub size: u32
+    pub hwnd: u64
+    pub id: u32
+    pub guid: [u8; 16]
+}
+
+@repr(C) @derive(Copy)
+pub struct PaintInfo {
+    pub hdc: u64
+    pub erase: i32
+    pub area: Rect
+    pub restore: i32
+    pub inc_update: i32
+    pub reserved: [u8; 32]
+}
+
+@repr(C) @derive(Copy)
+pub struct MonitorInfoEx {
+    pub size: u32
+    pub monitor: Rect
+    pub work: Rect
+    pub flags: u32
+    pub device: [u16; 32]
+}
+
+@repr(C) @derive(Copy)
+pub struct PhysicalMonitor {
+    pub handle: u64
+    pub description: [u16; 128]
+}
+
+@repr(C) @derive(Copy)
+pub struct RawDevice {
+    pub usage_page: u16
+    pub usage: u16
+    pub flags: u32
+    pub target: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct GdiplusInput {
+    pub version: u32
+    pub callback: u64
+    pub no_thread: i32
+    pub no_codecs: i32
+}
+
+pub shareable extern service Callbacks {
+    @c_symbol("tt_wndproc") fn wndproc() -> std.ffi.CFn<u64>;
+    @c_symbol("tt_worker") fn worker() -> std.ffi.CFn<u64>;
+    @c_symbol("tt_enum_monitor") fn enum_monitor() -> std.ffi.CFn<u64>;
+}
+
+pub shareable extern service Win {
+    fn register_class(c: WndClass) -> u16 = "RegisterClassExA";
+    fn create_window(ex: u32, class: u64, title: u64, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA";
+    fn def_proc(h: u64, msg: u32, wp: u64, lp: i64) -> i64 = "DefWindowProcA";
+    fn find_window(class: u64, title: u64) -> u64 = "FindWindowA";
+    fn destroy_window(h: u64) -> i32 = "DestroyWindow";
+    fn show(h: u64, cmd: i32) -> i32 = "ShowWindow";
+    fn set_pos(h: u64, after: i64, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn foreground(h: u64) -> i32 = "SetForegroundWindow";
+    fn visible(h: u64) -> i32 = "IsWindowVisible";
+    fn invalidate(h: u64, area: u64, erase: i32) -> i32 = "InvalidateRect";
+    fn get_message(mut m: Msg, h: u64, min: u32, max: u32) -> i32 = "GetMessageA";
+    fn peek(mut m: Msg, h: u64, min: u32, max: u32, remove: u32) -> i32 = "PeekMessageA";
+    fn dispatch(m: Msg) -> i64 = "DispatchMessageA";
+    fn post(h: u64, msg: u32, wp: u64, lp: i64) -> i32 = "PostMessageA";
+    fn post_thread(thread: u32, msg: u32, wp: u64, lp: i64) -> i32 = "PostThreadMessageA";
+    fn quit(code: i32) = "PostQuitMessage";
+    fn register_message(name: u64) -> u32 = "RegisterWindowMessageA";
+    fn set_timer(h: u64, id: u64, ms: u32, proc: u64) -> u64 = "SetTimer";
+    fn kill_timer(h: u64, id: u64) -> i32 = "KillTimer";
+    fn capture(h: u64) -> u64 = "SetCapture";
+    fn release_capture() -> i32 = "ReleaseCapture";
+    fn cursor(mut p: Point) -> i32 = "GetCursorPos";
+    fn to_client(h: u64, mut p: Point) -> i32 = "ScreenToClient";
+    fn parameters(action: u32, param: u32, mut area: Rect, flags: u32) -> i32 = "SystemParametersInfoA";
+    fn dpi(h: u64) -> u32 = "GetDpiForWindow";
+    fn load_image(instance: u64, @ptr name: [u8], kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageA";
+    fn create_menu() -> u64 = "CreatePopupMenu";
+    fn append_menu(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn track_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, h: u64, area: u64) -> i32 = "TrackPopupMenu";
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    fn register_raw(device: RawDevice, count: u32, size: u32) -> i32 = "RegisterRawInputDevices";
+    fn raw_data(input: i64, command: u32, @ptr mut data: [u8], mut size: u32, header: u32) -> u32 = "GetRawInputData";
+    fn enum_monitors(hdc: u64, clip: u64, proc: std.ffi.CFn<u64>, data: u64) -> i32 = "EnumDisplayMonitors";
+    fn monitor_info(monitor: u64, mut info: MonitorInfoEx) -> i32 = "GetMonitorInfoW";
+    fn config_sizes(flags: u32, mut paths: u32, mut modes: u32) -> i32 = "GetDisplayConfigBufferSizes";
+    fn config_query(flags: u32, mut path_count: u32, @ptr mut paths: [u8], mut mode_count: u32, @ptr mut modes: [u8], topology: u64) -> i32 = "QueryDisplayConfig";
+    fn config_info(@ptr mut packet: [u8]) -> i32 = "DisplayConfigGetDeviceInfo";
+
+    fn begin_paint(h: u64, mut info: PaintInfo) -> u64 = "BeginPaint";
+    fn end_paint(h: u64, info: PaintInfo) -> i32 = "EndPaint";
+    fn fill_rect(hdc: u64, area: Rect, brush: u64) -> i32 = "FillRect";
+    fn draw_text(hdc: u64, @ptr text: [u16], count: i32, mut area: Rect, format: u32) -> i32 = "DrawTextW";
+    fn memory_dc(hdc: u64) -> u64 = "CreateCompatibleDC";
+    fn bitmap(hdc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap";
+    fn select(hdc: u64, object: u64) -> u64 = "SelectObject";
+    fn delete_object(object: u64) -> i32 = "DeleteObject";
+    fn delete_dc(hdc: u64) -> i32 = "DeleteDC";
+    fn blit(dst: u64, x: i32, y: i32, w: i32, h: i32, src: u64, sx: i32, sy: i32, rop: u32) -> i32 = "BitBlt";
+    fn brush(color: u32) -> u64 = "CreateSolidBrush";
+    fn background_mode(hdc: u64, mode: i32) -> i32 = "SetBkMode";
+    fn text_color(hdc: u64, color: u32) -> u32 = "SetTextColor";
+    fn font(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, precision: u32, clip: u32, quality: u32, pitch: u32, face: u64) -> u64 = "CreateFontA";
+
+    fn gdip_startup(mut token: u64, input: GdiplusInput, output: u64) -> i32 = "GdiplusStartup";
+    fn gdip_from_hdc(hdc: u64, mut graphics: u64) -> i32 = "GdipCreateFromHDC";
+    fn gdip_smoothing(graphics: u64, mode: i32) -> i32 = "GdipSetSmoothingMode";
+    fn gdip_brush(argb: u32, mut brush: u64) -> i32 = "GdipCreateSolidFill";
+    fn gdip_ellipse(graphics: u64, brush: u64, x: i32, y: i32, w: i32, h: i32) -> i32 = "GdipFillEllipseI";
+    fn gdip_rect(graphics: u64, brush: u64, x: i32, y: i32, w: i32, h: i32) -> i32 = "GdipFillRectangleI";
+    fn gdip_delete_brush(brush: u64) -> i32 = "GdipDeleteBrush";
+    fn gdip_delete(graphics: u64) -> i32 = "GdipDeleteGraphics";
+
+    fn notify(action: u32, data: NotifyIcon) -> i32 = "Shell_NotifyIconA";
+    fn icon_rect(id: IconId, mut area: Rect) -> i32 = "Shell_NotifyIconGetRect";
+    fn window_attribute(h: u64, attribute: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute";
+
+    fn physical(monitor: u64, count: u32, @ptr mut out: [PhysicalMonitor]) -> i32 = "GetPhysicalMonitorsFromHMONITOR";
+    fn vcp_get(handle: u64, code: u8, mut kind: u32, mut current: u32, mut max: u32) -> i32 = "GetVCPFeatureAndVCPFeatureReply";
+    fn vcp_set(handle: u64, code: u8, value: u32) -> i32 = "SetVCPFeature";
+    fn close_physical(handle: u64) -> i32 = "DestroyPhysicalMonitor";
+
+    fn create_file(name: u64, access: u32, share: u32, security: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileA";
+    fn control(device: u64, code: u32, @ptr input: [u8], input_size: u32, @ptr mut output: [u8], output_size: u32, mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn power_status(@ptr mut status: [u8]) -> i32 = "GetSystemPowerStatus";
+    fn thread(security: u64, stack: u64, proc: std.ffi.CFn<u64>, param: u64, flags: u32, mut id: u32) -> u64 = "CreateThread";
+    fn module_path(module: u64, @ptr mut out: [u8], size: u32) -> u32 = "GetModuleFileNameA";
+    fn reg_set(root: u64, key: u64, name: u64, kind: u32, @ptr data: [u8], size: u32) -> i32 = "RegSetKeyValueA";
+    fn reg_get(root: u64, key: u64, name: u64, flags: u32, kind: u64, data: u64, size: u64) -> i32 = "RegGetValueA";
+    fn reg_delete(root: u64, key: u64, name: u64) -> i32 = "RegDeleteKeyValueA";
+}

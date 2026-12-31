@@ -1,0 +1,137 @@
+/// Flyout layout and painting. Sizes are in 96-dpi units.
+namespace twinkle
+
+pub const WIDTH: i32 = 360
+pub const PAD: i32 = 16
+pub const TITLE: i32 = 34
+pub const ROW: i32 = 36
+pub const TRACK_LEFT: i32 = 112
+pub const TRACK_RIGHT: i32 = 304
+
+@derive(Copy)
+pub struct Row { pub monitor: u64
+    pub feature: u64
+    pub center: i32 }
+
+pub fn scaled(value: i32, dpi: u32) -> i32 { value * dpi.to_i32() / 96i32 }
+
+/// One row per supported feature, and the total height.
+pub fn layout(monitors: Vec<Monitor>, mut rows: Vec<Row>) -> i32 {
+    rows.clear()
+    let y = PAD
+    for m in 0..monitors.len() {
+        if !controllable(monitors, m) { continue }
+        y += TITLE
+        for f in 0..FEATURES {
+            if monitors[m].max[f] == 0u32 { continue }
+            rows.push(Row { monitor: m, feature: f, center: y + ROW / 2i32 })
+            y += ROW
+        }
+    }
+    std.num.max(y + PAD, 80i32)
+}
+
+pub fn controllable(monitors: Vec<Monitor>, m: u64) -> bool {
+    monitors[m].max[0] != 0u32 || monitors[m].max[1] != 0u32 || monitors[m].max[2] != 0u32
+}
+
+/// The slider value under horizontal position `x`, in 96-dpi units.
+pub fn percent_at(x: i32) -> u32 {
+    let clamped = std.num.clamp(x, TRACK_LEFT, TRACK_RIGHT)
+    ((clamped - TRACK_LEFT) * 100i32 / (TRACK_RIGHT - TRACK_LEFT)).to_u32()
+}
+
+fn text(hdc: u64, value: str, area: Rect, format: u32, dpi: u32) needs { Win } {
+    let units = std.sys.utf8_to_utf16_nul(value)
+    let box = Rect { left: scaled(area.left, dpi), top: scaled(area.top, dpi), right: scaled(area.right, dpi), bottom: scaled(area.bottom, dpi) }
+    // DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS
+    let _ = Win.draw_text(hdc, units.view_of(), -1i32, mut box, format | 0x8024u32)
+}
+
+fn pill(g: u64, color: u32, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    let brush = 0u64
+    let _ = Win.gdip_brush(color, mut brush)
+    let _ = Win.gdip_ellipse(g, brush, x, y, h, h)
+    if w > h {
+        let _ = Win.gdip_ellipse(g, brush, x + w - h, y, h, h)
+        let _ = Win.gdip_rect(g, brush, x + h / 2i32, y, w - h, h)
+    }
+    let _ = Win.gdip_delete_brush(brush)
+}
+
+fn face(height: i32, weight: i32, dpi: u32) -> u64 needs { Win } {
+    Win.font(-scaled(height, dpi), 0i32, 0i32, 0i32, weight, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 5u32, 0u32, c"Segoe UI".as_ptr())
+}
+
+/// Draws into an off-screen bitmap, then copies it in one go, to avoid flicker.
+pub fn paint(window: u64, monitors: Vec<Monitor>, dpi: u32) needs { Win } {
+    let info = PaintInfo {
+        hdc: 0u64, erase: 0i32, area: Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+        restore: 0i32, inc_update: 0i32, reserved: [0u8; 32],
+    }
+    let screen = Win.begin_paint(window, mut info)
+    let rows: Vec<Row> = []
+    let height = layout(monitors, mut rows)
+    let w = scaled(WIDTH, dpi)
+    let h = scaled(height, dpi)
+    let dc = Win.memory_dc(screen)
+    let surface = Win.bitmap(screen, w, h)
+    let old_surface = Win.select(dc, surface)
+
+    // COLORREF is 0x00BBGGRR.
+    let background = Win.brush(0x00181416u32)
+    let _ = Win.fill_rect(dc, Rect { left: 0i32, top: 0i32, right: w, bottom: h }, background)
+    let _ = Win.delete_object(background)
+    let _ = Win.background_mode(dc, 1i32)
+
+    let g = 0u64
+    let _ = Win.gdip_from_hdc(dc, mut g)
+    let _ = Win.gdip_smoothing(g, 4i32)
+    for row in rows {
+        let percent = monitors[row.monitor].percent[row.feature]
+        let left = scaled(TRACK_LEFT, dpi)
+        let span = scaled(TRACK_RIGHT - TRACK_LEFT, dpi)
+        let filled = span * percent.to_i32() / 100i32
+        let thick = scaled(4i32, dpi)
+        let top = scaled(row.center, dpi) - thick / 2i32
+        pill(g, 0xFF46393Cu32, left, top, span, thick)
+        pill(g, 0xFFE5242Du32, left, top, filled, thick)
+        let knob = scaled(14i32, dpi)
+        pill(g, 0xFFFF4A52u32, left + filled - knob / 2i32, scaled(row.center, dpi) - knob / 2i32, knob, knob)
+    }
+    let _ = Win.gdip_delete(g)
+
+    let regular = face(13i32, 400i32, dpi)
+    let bold = face(15i32, 600i32, dpi)
+    let old_font = Win.select(dc, bold)
+    let _ = Win.text_color(dc, 0x00FFFFFFu32)
+    if rows.len() == 0 {
+        text(dc, "Aucun écran réglable détecté", Rect { left: PAD, top: 0i32, right: WIDTH - PAD, bottom: height }, 1u32, dpi)
+    }
+    let y = PAD
+    for m in 0..monitors.len() {
+        if !controllable(monitors, m) { continue }
+        let _ = Win.select(dc, bold)
+        let _ = Win.text_color(dc, 0x00FFFFFFu32)
+        text(dc, monitors[m].name, Rect { left: PAD, top: y, right: WIDTH - PAD, bottom: y + TITLE - 6i32 }, 0u32, dpi)
+        y += TITLE
+        for row in rows {
+            if row.monitor != m { continue }
+            let _ = Win.select(dc, regular)
+            let _ = Win.text_color(dc, 0x00C8C0C2u32)
+            text(dc, feature_name(row.feature), Rect { left: PAD, top: y, right: TRACK_LEFT - 8i32, bottom: y + ROW }, 0u32, dpi)
+            let percent = monitors[m].percent[row.feature]
+            text(dc, "$percent", Rect { left: TRACK_RIGHT + 8i32, top: y, right: WIDTH - PAD, bottom: y + ROW }, 2u32, dpi)
+            y += ROW
+        }
+    }
+    let _ = Win.select(dc, old_font)
+    let _ = Win.delete_object(regular)
+    let _ = Win.delete_object(bold)
+
+    let _ = Win.blit(screen, 0i32, 0i32, w, h, dc, 0i32, 0i32, 0x00CC0020u32)
+    let _ = Win.select(dc, old_surface)
+    let _ = Win.delete_object(surface)
+    let _ = Win.delete_dc(dc)
+    let _ = Win.end_paint(window, info)
+}

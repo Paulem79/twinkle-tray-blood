@@ -1,0 +1,121 @@
+/// Monitor enumeration and the model behind the sliders.
+namespace twinkle
+
+pub const WM_MONITOR: u32 = 0x8007
+pub const FEATURES: u64 = 3
+
+/// VCP codes, in the order the sliders are shown.
+pub fn vcp_code(feature: u64) -> u64 {
+    if feature == 0 { 0x10u64 } else if feature == 1 { 0x12u64 } else { 0x62u64 }
+}
+
+pub fn feature_name(feature: u64) -> str {
+    if feature == 0 { "Luminosité" } else if feature == 1 { "Contraste" } else { "Volume" }
+}
+
+pub struct Monitor {
+    pub handle: u64
+    pub name: str
+    pub percent: [u32; 3]
+    /// Raw maximum reported by the monitor; 0 while the feature is unknown or unsupported.
+    pub max: [u32; 3]
+    /// Set once the user moves the slider, so that only chosen values are re-sent after sleep.
+    pub chosen: [bool; 3]
+}
+
+pub fn to_percent(raw: u32, max: u32) -> u32 {
+    if max == 0u32 { 0u32 } else { std.num.min((raw * 100u32 + max / 2u32) / max, 100u32) }
+}
+
+pub fn to_raw(percent: u32, max: u32) -> u32 {
+    (std.num.min(percent, 100u32) * max + 50u32) / 100u32
+}
+
+@c_fn("tt_enum_monitor")
+fn enum_monitor(monitor: u64, hdc: u64, area: u64, window: u64) -> i32 {
+    provide { Win } {
+        let _ = Win.post(window, WM_MONITOR, monitor, 0i64)
+        1i32
+    }
+}
+
+fn utf16_field(bytes: [u8], at: u64, units: u64) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..units {
+        let unit = bytes[at + i * 2].to_u32() | (bytes[at + i * 2 + 1].to_u32() << 8)
+        if unit == 0u32 { break }
+        out.push(unit.to_u16())
+    }
+    out
+}
+
+fn put_u32(mut bytes: Vec<u8>, at: u64, value: u32) {
+    for i in 0..4u64 {
+        bytes[at + i] = ((value >> (i.to_u32() * 8u32)) & 0xFFu32).to_u8()
+    }
+}
+
+/// The model name from the EDID (e.g. "AUS27EF") of the display driven by `device`,
+/// through the DisplayConfig records, read here as raw bytes.
+fn identify(device: [u16; 32]) -> (str, bool) needs { Win } {
+    let path_count = 0u32
+    let mode_count = 0u32
+    if Win.config_sizes(2u32, mut path_count, mut mode_count) != 0i32 { return ("Écran", false) }
+    let paths = Vec.filled(path_count.to_u64() * 72, 0u8)
+    let modes = Vec.filled(mode_count.to_u64() * 64, 0u8)
+    if Win.config_query(2u32, mut path_count, mut paths.items.slice_mut(0, paths.len()), mut mode_count, mut modes.items.slice_mut(0, modes.len()), 0u64) != 0i32 {
+        return ("Écran", false)
+    }
+    for p in 0..path_count.to_u64() {
+        let base = p * 72
+        let source = Vec.filled(84, 0u8)
+        put_u32(mut source, 0, 1u32)
+        put_u32(mut source, 4, 84u32)
+        for i in 0..12u64 { source[8 + i] = paths[base + i] }
+        if Win.config_info(mut source.items.slice_mut(0, 84)) != 0i32 { continue }
+        let gdi = utf16_field(source.view_of(), 20, 32)
+        let same = true
+        for i in 0..32u64 {
+            let expected = if i < gdi.len() { gdi[i] } else { 0u16 }
+            if device[i] != expected { same = false
+                break }
+            if expected == 0u16 { break }
+        }
+        if !same { continue }
+        let target = Vec.filled(420, 0u8)
+        put_u32(mut target, 0, 2u32)
+        put_u32(mut target, 4, 420u32)
+        for i in 0..12u64 { target[8 + i] = paths[base + 20 + i] }
+        if Win.config_info(mut target.items.slice_mut(0, 420)) != 0i32 { continue }
+        let name = std.sys.utf16_to_utf8(utf16_field(target.view_of(), 36, 64)) catch { std.sys.Utf16Invalid { .. } => "" }
+        // outputTechnology: LVDS, embedded DisplayPort, embedded UDI or "internal".
+        let link = target[24].to_u32() | (target[25].to_u32() << 8) | (target[26].to_u32() << 16) | (target[27].to_u32() << 24)
+        let built_in = link == 6u32 || link == 11u32 || link == 13u32 || link == 0x80000000u32
+        return (if name.len() > 0 { name } else { "Écran intégré" }, built_in)
+    }
+    ("Écran", false)
+}
+
+/// Opens every physical monitor behind the display handle `monitor`.
+pub fn open_monitors(monitor: u64, mut out: Vec<Monitor>) needs { Win } {
+    let info = MonitorInfoEx {
+        size: 104u32, monitor: Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 },
+        work: Rect { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, flags: 0u32, device: [0u16; 32],
+    }
+    if Win.monitor_info(monitor, mut info) == 0i32 { return }
+    let found = Vec.filled(4, PhysicalMonitor { handle: 0u64, description: [0u16; 128] })
+    // The call fails unless the count is exact, so try each plausible one.
+    for count in 1..=4u32 {
+        if Win.physical(monitor, count, mut found.items.slice_mut(0, count.to_u64())) != 0i32 {
+            for i in 0..count.to_u64() {
+                let (name, built_in) = identify(info.device)
+                if built_in { let _ = Win.close_physical(found[i].handle) }
+                out.push(Monitor {
+                    handle: if built_in { PANEL } else { found[i].handle }, name: name,
+                    percent: [0u32; 3], max: [0u32; 3], chosen: [false; 3],
+                })
+            }
+            return
+        }
+    }
+}
